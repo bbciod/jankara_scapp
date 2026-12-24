@@ -67,6 +67,12 @@ python scraper.py --dry-run
 取得結果は `docs/data/shops_data.json` に保存されます。
 `--shop-ids` 指定時は既存データへマージするため、取得もれ店舗だけを後から安全に復旧できます（全データを上書きしません）。
 
+### 3. クラウド（Claude Code のクラウドセッション）で作業するとき
+
+`bash tools/cloud/setup.sh` で依存を入れ、`python tools/cloud/check.py` でネットワークを使わない点検（パーサの見本テスト・app.js の構文・データの要約）を行います。
+クラウドからは対象サイトに繋がらず Chromium も入らないため、スクレイパーは動きません。データの取得は GitHub Actions の手動実行か PC で行います。
+クラウドでできる作業とできない作業の一覧は [CLAUDE.md](CLAUDE.md) の「クラウドで作業するとき」にあります。
+
 ## 定期スクレイピング
 
 [.github/workflows/scrape.yml](.github/workflows/scrape.yml) が以下を自動実行します。
