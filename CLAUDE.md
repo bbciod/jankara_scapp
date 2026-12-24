@@ -20,9 +20,9 @@
 | スクレイパーの実行（`python scraper.py`、`--shop-ids`、`--dry-run`） | 行わない（動かない） | クラウドの通信設定で jankara.ne.jp に繋がらない（HTTP 403）。Chromium のダウンロードも止められている。取得は GitHub Actions の手動実行（Actions タブ → 週次 料金データ自動更新 → Run workflow、店舗ID指定可）か PC で行う |
 | UI をブラウザで開いて見る | 行わない | ブラウザが無い。PC で `python -m http.server 8502 --directory docs`、または公開中の Pages で見る |
 | 公式サイトの店舗一覧・料金を見て照合する | 行う（Web の取得ツールやクラウドのブラウザで数ページずつ） | 大量に開かない（サイトはレート制限をかけている） |
-| Actions のログを読む | 行う（`gh api repos/bbciod/jankara_scrap_app/actions/runs/<id>/logs`） | |
+| Actions のログを読む | 行う（`gh api repos/bbciod/jankara_scapp/actions/runs/<id>/logs`） | |
 
-- push はクラウドから拒否されることがある（Claude の GitHub アプリがこのリポジトリに入っていないと、読めても書けない。2026-12-24 時点で拒否）。その場合は本人に入れてもらう。
+- 2026-12-24 時点で GitHub 上の名前は bbciod/jankara_scapp（旧名 jankara_scrap_app からは転送される）。クラウドから main への push は通った。
 
 ## 既知の問題（2026-12-24 に確かめた事実）
 
