@@ -392,6 +392,7 @@ def extract_price_table(soup: BeautifulSoup) -> list[dict]:
         # 1名利用時の料金表（「1名様は追加料金が発生する時間帯がございます」の下）は
         # .hitokara_cnt 内にある。通常料金と混ぜないよう行に印を付ける。
         solo = table.find_parent(class_="hitokara_cnt") is not None
+        period = _period_of(table)
 
         # ヘッダー行
         headers = [c.get_text(strip=True) for c in rows[0].find_all(["th", "td"])]
@@ -460,12 +461,56 @@ def extract_price_table(soup: BeautifulSoup) -> list[dict]:
                 "day_type": day_type,
                 **prices,
                 "solo":     solo,
+                "period":   period,
             })
 
     if price_section:
         results.extend(_extract_sjk_price_grid(price_section))
 
-    return results
+    return _dedupe_rows(results)
+
+
+_TAB_LABEL_CLASS = re.compile(r"PriceTab$")          # 期間タブの見出し（PriceTab / HitokaraPriceTab）
+_TAB_CONTENT_CLASS = re.compile(r"PriceTab-content$")  # 期間タブの中身（PriceTab-content / HitokaraPriceTab-content）
+
+
+def _period_of(el) -> str:
+    """
+    料金表が属する期間タブの見出し（例: 「1/3まで」「1/4以降」）を返す。タブが無ければ ""。
+    店舗ページは期間ごとにタブ（div.PriceTab_wrap > div.PriceTabs > div.PriceTab と
+    div.PriceTab-content。1名料金は Hitokara〜 の同じ形）で表を切り替えており、
+    HTML には全タブの表が入っている（2026-12-25 に 062/105/279 の HTML で確認）。
+    期間を記録しないと同じプランの行が期間の数だけ重なる。
+    """
+    content = el.find_parent(lambda t: any(_TAB_CONTENT_CLASS.search(c) for c in t.get("class", [])))
+    if not content or not content.parent:
+        return ""
+    wrap = content.parent
+    contents = [c for c in wrap.find_all(recursive=False)
+                if any(_TAB_CONTENT_CLASS.search(x) for x in c.get("class", []))]
+    labels = [t for t in wrap.find_all(True)
+              if any(_TAB_LABEL_CLASS.search(x) for x in t.get("class", []))
+              and not t.find_parent(lambda p: p in contents)]
+    try:
+        idx = contents.index(content)
+    except ValueError:
+        return ""
+    if idx >= len(labels):
+        return f"期間{idx + 1}"
+    text = re.sub(r"\s+", "", labels[idx].get_text(" ", strip=True))
+    return re.sub(r"の(1名様)?料金$", "", text) or f"期間{idx + 1}"
+
+
+def _dedupe_rows(rows: list[dict]) -> list[dict]:
+    """全く同じ行（期間・1名・区分・プラン・曜日・料金がすべて同じ）を1行にする。"""
+    seen, out = set(), []
+    for r in rows:
+        key = tuple(sorted(r.items()))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(r)
+    return out
 
 
 def _sjk_section_name(body) -> str:
@@ -517,6 +562,7 @@ def _extract_sjk_price_grid(price_section) -> list[dict]:
             continue
 
         section_name = _sjk_section_name(body)
+        period = _period_of(body)
         for di, day in enumerate(days):
             row_cells = price_cells[di * len(headers):(di + 1) * len(headers)]
             by_col = {h: c.get_text(strip=True) for h, c in zip(headers, row_cells)}
@@ -530,6 +576,7 @@ def _extract_sjk_price_grid(price_section) -> list[dict]:
                 "day_type": day,
                 **prices,
                 "solo":     False,
+                "period":   period,
             })
     return results
 

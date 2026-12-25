@@ -30,11 +30,34 @@ SAMPLE = """
 rows = scraper.extract_price_table(BeautifulSoup(SAMPLE, "lxml"))
 want = [("平日", 1580, 1880, 1980), ("金土日祝祝前", 1780, None, 2180)]
 got = [(r["day_type"], r["学生会員"], r["学生"], r["一般"]) for r in rows]
-if got == want and all(r["plan"] == "昼フリータイム10時～19時" for r in rows):
+if got == want and all(r["plan"] == "昼フリータイム10時～19時" and r["period"] == "" for r in rows):
     print("1. パーサの見本テスト: OK")
 else:
     ok = False
     print(f"1. パーサの見本テスト: NG 期待 {want} / 結果 {got}")
+
+# 1a. 期間タブ（「1/3まで」「1/4以降」）の表に期間を付ける。全く同じ行は1行にする
+TABS = """
+<div id="price"><h3>料金表</h3><div class="shopinfo__full--white"><div id="PriceTabArea" class="PriceTab_wrap">
+<div class="PriceTabs"><div class="PriceTab active"><span>1/3</span>まで の料金</div><div class="PriceTab"><span>1/4</span>以降 の料金</div></div>
+<div id="tab1" class="PriceTab-content active"><div class="price_table_area"><table class="price_table">
+<tr><th colspan="2">昼ドリンク飲み放題</th><th>学生会員</th><th>学生</th><th>会員</th><th>シニア</th><th>一般</th></tr>
+<tr><td>30分</td><td>平日</td><td>¥400</td><td>¥450</td><td>¥420</td><td>¥420</td><td>¥500</td></tr>
+<tr><td>30分</td><td>平日</td><td>¥400</td><td>¥450</td><td>¥420</td><td>¥420</td><td>¥500</td></tr>
+</table></div></div>
+<div id="tab2" class="PriceTab-content"><div class="price_table_area"><table class="price_table">
+<tr><th colspan="2">昼ドリンク飲み放題</th><th>学生会員</th><th>学生</th><th>会員</th><th>シニア</th><th>一般</th></tr>
+<tr><td>30分</td><td>平日</td><td>¥300</td><td>¥350</td><td>¥320</td><td>¥320</td><td>¥400</td></tr>
+</table></div></div>
+</div></div></div>
+"""
+rows = scraper.extract_price_table(BeautifulSoup(TABS, "lxml"))
+got = [(r["period"], r["一般"]) for r in rows]
+if got == [("1/3まで", 500), ("1/4以降", 400)]:
+    print("1a. 期間タブの見本テスト: OK")
+else:
+    ok = False
+    print(f"1a. 期間タブの見本テスト: NG {got}")
 
 # 1b. エリア一覧の読み取り（新店舗欄の /shop/ リンクを数えず、件数表示を読む）
 AREA = """
@@ -73,10 +96,11 @@ prefs = collections.Counter(s.get("prefecture") for s in data)
 times = sorted(s.get("scraped_at", "") for s in data)
 dup_shops = 0
 for s in data:
-    keys = [(r["solo"], r["section"], r["plan"], r["day_type"]) for r in s.get("price_table", [])]
+    keys = [(r.get("period", ""), r["solo"], r["section"], r["plan"], r["day_type"]) for r in s.get("price_table", [])]
     if len(keys) != len(set(keys)):
         dup_shops += 1
 print(f"3. データ: {len(data)} 店 / 状態 {dict(status)} / 取得 {times[0][:16]} 〜 {times[-1][:16]} (UTC)")
 print("   都道府県別:", ", ".join(f"{p}{n}" for p, n in prefs.most_common()))
-print(f"   同じプラン・曜日の行が2回以上ある店: {dup_shops} 店")
+periods = collections.Counter(r.get("period", "") for s in data for r in s.get("price_table", []))
+print(f"   同じ期間・プラン・曜日の行が2回以上ある店: {dup_shops} 店 / 期間の見出し: {dict(periods)}")
 sys.exit(0 if ok else 1)

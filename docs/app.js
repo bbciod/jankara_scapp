@@ -80,14 +80,66 @@ async function init() {
   renderAll();
 }
 
+// ===== 期間タブ（「1/3まで」「1/4以降」など）=====
+// 店舗ページは期間ごとのタブで料金表を切り替えており、データには全期間の行が入っている（行の period）。
+// 比較には「今日（日本時間）に当てはまる期間」の行だけを使う。当てはまるものが無ければ先頭の期間
+// （店舗ページで最初に開いているタブ）を使う。
+
+function todayJst() {
+  const now = new Date(Date.now() + 9 * 3600 * 1000);
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+}
+
+// 月日だけの日付に、今日にいちばん近い年を当てる（年末に「1/3まで」とあれば翌年の1/3）
+function nearestDate(m, d, today) {
+  let best = null;
+  for (const y of [today.getUTCFullYear() - 1, today.getUTCFullYear(), today.getUTCFullYear() + 1]) {
+    const t = new Date(Date.UTC(y, m - 1, d));
+    if (!best || Math.abs(t - today) < Math.abs(best - today)) best = t;
+  }
+  return best;
+}
+
+function periodContains(label, today) {
+  let m = label.match(/(\d{1,2})\/(\d{1,2})[^\d]*[～〜~\-ー－][^\d]*(\d{1,2})\/(\d{1,2})/);
+  if (m) {
+    const a = nearestDate(+m[1], +m[2], today), b = nearestDate(+m[3], +m[4], today);
+    return a <= today && today <= b;
+  }
+  m = label.match(/(\d{1,2})\/(\d{1,2})\s*まで/);
+  if (m) return today <= nearestDate(+m[1], +m[2], today);
+  m = label.match(/(\d{1,2})\/(\d{1,2})\s*以降/);
+  if (m) return today >= nearestDate(+m[1], +m[2], today);
+  return false;
+}
+
+function pickPeriod(labels, today) {
+  return labels.find(l => periodContains(l, today)) ?? labels[0];
+}
+
 // データ衛生: status=OK のみ。店舗×price_table を「1行=比較単位」に展開。
 // [Fix2] 数字のみのプラン詳細を除外 / [Fix5] 曜日が金額の行を除外。
+// 期間タブがある店は今日の期間の行だけにし、全く同じ行が重なっていれば1行にする。
 function buildFlatRows(shops) {
   const rows = [];
+  const today = todayJst();
   for (const s of shops) {
     if (s.status !== "OK") continue;
     const name = s.name || `店舗ID: ${s.shop_id} (名前取得エラー)`;
-    for (const p of s.price_table || []) {
+    const table = s.price_table || [];
+    // 通常料金と1名料金でタブが別なので、それぞれで期間を選ぶ
+    const chosen = {};
+    for (const solo of [false, true]) {
+      const labels = [...new Set(table.filter(p => (p.solo === true) === solo).map(p => p.period || ""))];
+      chosen[solo] = pickPeriod(labels, today);
+    }
+    const seen = new Set();
+    for (const p of table) {
+      const solo = p.solo === true;
+      if ((p.period || "") !== chosen[solo]) continue;
+      const key = JSON.stringify([solo, p.section, p.plan, p.day_type, p["一般"], p["会員"], p["学生"], p["学生会員"], p["シニア"]]);
+      if (seen.has(key)) continue;                            // 同じ行の重なり（旧データ）を1行に
+      seen.add(key);
       const planDetail = p.plan || "";
       if (/^\d+$/.test(planDetail)) continue;                 // [Fix2]
       if (looksLikeMoney(p.day_type)) continue;               // [Fix5]
@@ -102,6 +154,7 @@ function buildFlatRows(shops) {
         plan_type: classifyPlan(planDetail),
         day_type: p.day_type || "",
         solo: p.solo === true, // 1名利用時の料金か（通常料金と混ぜずに比較する）
+        period: p.period || "", // 期間タブの見出し（例: 1/3まで）。無い店は ""
         prices: {
           "一般": p["一般"], "会員": p["会員"], "学生": p["学生"],
           "学生会員": p["学生会員"], "シニア": p["シニア"],
@@ -368,7 +421,7 @@ function renderCardResults(rows) {
     return;
   }
   wrap.innerHTML = top.map((r, i) => {
-    const tags = [r.plan_type, r.day_type, r.plan_detail]
+    const tags = [r.plan_type, r.day_type, r.plan_detail, r.period && `${r.period}の料金`]
       .filter(Boolean)
       .map(t => `<span class="tag">${escapeHtml(t)}</span>`).join("");
     const others = otherMembersText(r, member);
@@ -411,7 +464,7 @@ function renderTableResults(rows) {
       escapeHtml(r.store_name),
       escapeHtml(r.section),
       escapeHtml(r.plan_type),
-      escapeHtml(r.plan_detail),
+      escapeHtml(r.plan_detail) + (r.period ? `<br><span class="na">${escapeHtml(r.period)}の料金</span>` : ""),
       escapeHtml(r.day_type),
       `¥${r._price.toLocaleString()}`,
       ...others.map(m => r.prices[m] != null ? `¥${r.prices[m].toLocaleString()}` : '<span class="na">-</span>'),
