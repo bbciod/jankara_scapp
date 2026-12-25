@@ -67,6 +67,9 @@ PRICE_TABLE_TIMEOUT = 15_000   # 15秒
 # エリアID一覧（公式 /shop/ ページより）
 AREA_IDS = list(range(1, 29))  # a=1〜28
 
+# 一覧を取り切れなかったエリア（collect_all_shop_urls が記録する）
+INCOMPLETE_AREAS: list[int] = []
+
 # 出力（GitHub Pages で公開する docs/ 配下へ書き出す）
 OUTPUT_DIR  = Path("docs/data")
 OUTPUT_FILE = OUTPUT_DIR / "shops_data.json"
@@ -177,6 +180,33 @@ async def goto_polite(page: Page, url: str):
 
 
 # ──────────────────────────────────────────────────────────
+# エリア一覧ページの読み取り（ネットワークを使わない部分。tools/cloud/check.py で見本テストする）
+# ──────────────────────────────────────────────────────────
+RESULT_LINK_RE = re.compile(r"/shop/(\d{3,})/#price$")
+COUNT_RE       = re.compile(r"(\d+)\s*件見つかりました")
+NOT_FOUND_TEXT = "見つかりませんでした"
+
+
+def parse_area_html(html: str) -> tuple[list[str], int | None, bool]:
+    """
+    エリア一覧の HTML から (一覧の店舗ID, 画面の件数表示「N件見つかりました」, 「見つかりませんでした」表示の有無) を返す。
+    店舗IDは各店の「料金を確認する」リンク（/shop/277/#price）からだけ取る。
+    ページ共通の「新店舗・リニューアル店舗」欄（/shop/211/）やメニューの /shop/ は数えない。
+    """
+    soup = BeautifulSoup(html, "lxml")
+    ids: list[str] = []
+    for a_tag in soup.find_all("a", href=True):
+        m = RESULT_LINK_RE.search(a_tag["href"])
+        if m and m.group(1) not in ids:
+            ids.append(m.group(1))
+    m = COUNT_RE.search(soup.get_text(" ", strip=True))
+    shown = int(m.group(1)) if m else None
+    not_found = any(NOT_FOUND_TEXT in (img.get("alt") or "") for img in soup.find_all("img")) \
+        or NOT_FOUND_TEXT in soup.get_text()
+    return ids, shown, not_found
+
+
+# ──────────────────────────────────────────────────────────
 # 全店舗URL収集（Playwright版: 一覧ページもCSRのため）
 # ──────────────────────────────────────────────────────────
 async def collect_all_shop_urls(page: Page) -> list[dict]:
@@ -192,65 +222,73 @@ async def collect_all_shop_urls(page: Page) -> list[dict]:
       3. リンク0件のエリアは一時的な描画遅延の可能性があるため数回リトライする。
          リトライしても0件なら該当なし or 恒常的失敗とみなす（推測しない）。
     """
-    LIST_TIMEOUT      = 12_000   # 店舗リンク描画待ちの最大（ms）
+    LIST_TIMEOUT      = 12_000   # 一覧の描画待ちの最大（ms）
     LIST_SLEEP_SEC    = 6.0      # エリア間ウェイト（秒）。レート制限対策で 2.5→6 秒
-    LIST_MAX_ATTEMPTS = 3        # 0件エリアのリトライ回数（取りこぼし防止）
-    RETRY_SLEEP_SEC   = 3.0      # リトライ間ウェイト（秒）
-    SHOP_LINK_SEL     = "a[href*='/shop/']"
+    LIST_MAX_ATTEMPTS = 4        # 0件・件数不一致のエリアの試行回数（取りこぼし防止）
+    RETRY_SLEEP_SEC   = [10, 30, 60]   # リトライ間ウェイト（秒）。一覧のデータ取得が制限で空になることがあるため長めに
+    # 一覧の各店舗の「料金を確認する」リンク（/shop/277/#price）だけを数える。
+    # ページ共通の「新店舗・リニューアル店舗」欄（/shop/211/ など）やメニューの /shop/ では
+    # 待ちが終わらないようにする（2026-12-20 に滋賀・兵庫の神戸市以外・大分が空のまま0件扱いになった原因）。
+    RESULT_LINK_SEL   = "a[href$='/#price']"
 
-    async def fetch_area_ids(url: str) -> list[str]:
-        """1エリアのページを描画し、/shop/XXX/ の店舗IDを列挙して返す。"""
-        # domcontentloaded で確実に遷移（networkidle は使わない。上記の理由）。429 は待って再試行
-        await goto_polite(page, url)
-        # networkidle はベストエフォート（失敗しても続行）
+    async def fetch_area(url: str) -> tuple[list[str], int | None, bool]:
+        """1エリアのページを描画し、(一覧の店舗ID, 画面の件数表示, 「見つかりませんでした」表示の有無) を返す。"""
+        await goto_polite(page, url)   # 429 は待って再試行
         try:
             await page.wait_for_load_state("networkidle", timeout=8_000)
         except PWTimeout:
             pass
-        # 店舗リンク出現待ち（本命の完了判定）。0件の場合はここで timeout する
         try:
-            await page.wait_for_selector(SHOP_LINK_SEL, timeout=LIST_TIMEOUT)
+            await page.wait_for_selector(RESULT_LINK_SEL, timeout=LIST_TIMEOUT)
         except PWTimeout:
             pass
         await asyncio.sleep(1.0)
-        html = await page.content()
-        soup = BeautifulSoup(html, "lxml")
-        ids: list[str] = []
-        for a_tag in soup.find_all("a", href=True):
-            m = re.search(r"/shop/(\d{3,})/", a_tag["href"])
-            if m:
-                ids.append(m.group(1))
-        return ids
+        return parse_area_html(await page.content())
 
     shops: dict[str, dict] = {}
+    global INCOMPLETE_AREAS
+    INCOMPLETE_AREAS = []
 
     for area_id in AREA_IDS:
         url = RESULT_URL.format(area_id=area_id)
         log.info(f"エリア a={area_id} 取得中: {url}")
 
         ids: list[str] = []
+        shown: int | None = None
+        not_found = False
         for attempt in range(1, LIST_MAX_ATTEMPTS + 1):
             try:
-                ids = await fetch_area_ids(url)
+                ids, shown, not_found = await fetch_area(url)
             except RateLimitExceeded:
                 raise
             except Exception as e:
                 log.warning(f"  a={area_id} 取得失敗 (試行 {attempt}/{LIST_MAX_ATTEMPTS}): {e}")
-                ids = []
-            if ids:
+                ids, shown, not_found = [], None, False
+            # 件数表示と一覧の数が合えば完了
+            if ids and shown == len(ids):
                 break
             if attempt < LIST_MAX_ATTEMPTS:
-                log.warning(f"  a={area_id}: 店舗リンク0件 → リトライ ({attempt}/{LIST_MAX_ATTEMPTS})")
-                await asyncio.sleep(RETRY_SLEEP_SEC)
+                wait = RETRY_SLEEP_SEC[min(attempt - 1, len(RETRY_SLEEP_SEC) - 1)]
+                log.warning(
+                    f"  a={area_id}: 一覧 {len(ids)} 件 / 件数表示 {shown}"
+                    f"{'（「見つかりませんでした」表示）' if not_found else ''}"
+                    f" → {wait} 秒待ってリトライ ({attempt}/{LIST_MAX_ATTEMPTS})"
+                )
+                await asyncio.sleep(wait)
 
         count_before = len(shops)
         for sid in ids:
             if sid not in shops:
                 shops[sid] = {"shop_id": sid, "url": f"{BASE_URL}/shop/{sid}/"}
-        if ids:
-            log.info(f"  → このエリアで {len(shops) - count_before} 件追加 / 累計 {len(shops)} 店舗")
+        if ids and shown == len(ids):
+            log.info(f"  → {len(ids)} 件（件数表示と一致） / 新規 {len(shops) - count_before} 件 / 累計 {len(shops)} 店舗")
         else:
-            log.warning(f"  a={area_id}: 0件（該当なし or 取得失敗）")
+            # 一覧が空・不一致のエリアは記録する。既存データにある店舗は main_async で店舗ページを直接取りに行く
+            INCOMPLETE_AREAS.append(area_id)
+            log.warning(
+                f"  a={area_id}: 一覧を取り切れませんでした（一覧 {len(ids)} 件 / 件数表示 {shown}）。"
+                f"既存データの店舗は店舗ページを直接確認します"
+            )
 
         await asyncio.sleep(LIST_SLEEP_SEC)
 
@@ -498,7 +536,7 @@ def _extract_sjk_price_grid(price_section) -> list[dict]:
 # ──────────────────────────────────────────────────────────
 # Playwright で1店舗をスクレイプ（非同期）
 # ──────────────────────────────────────────────────────────
-async def scrape_shop_pw(page: Page, shop_id: str) -> dict:
+async def scrape_shop_pw(page: Page, shop_id: str, save_html_dir: Path | None = None) -> dict:
     url = SHOP_URL_TEMPLATE.format(shop_id=shop_id)
     base = {
         "shop_id":    shop_id,
@@ -528,6 +566,9 @@ async def scrape_shop_pw(page: Page, shop_id: str) -> dict:
         await asyncio.sleep(1.5)
 
         html  = await page.content()
+        if save_html_dir:
+            save_html_dir.mkdir(parents=True, exist_ok=True)
+            (save_html_dir / f"shop_{shop_id}.html").write_text(html, encoding="utf-8")
         soup  = BeautifulSoup(html, "lxml")
         basic = extract_basic_info(soup, url)
         prices = extract_price_table(soup)
@@ -549,7 +590,8 @@ async def scrape_shop_pw(page: Page, shop_id: str) -> dict:
 # ──────────────────────────────────────────────────────────
 # メイン（非同期）
 # ──────────────────────────────────────────────────────────
-async def main_async(shop_list_hint: list[dict] | None, merge: bool = False):
+async def main_async(shop_list_hint: list[dict] | None, merge: bool = False,
+                     save_html_dir: Path | None = None):
     """
     shop_list_hint:
       - None          → Playwright でエリア一覧を巡回して全店舗URLを収集してから取得
@@ -562,6 +604,7 @@ async def main_async(shop_list_hint: list[dict] | None, merge: bool = False):
     OUTPUT_DIR.mkdir(exist_ok=True)
     baseline = _dataset_counts()   # 実行前の既存データ（フル実行の安全装置の基準）
     all_data: list[dict] = []
+    dropped_unlisted: list[str] = []
     ok_count = error_count = 0
 
     async with async_playwright() as pw:
@@ -596,6 +639,20 @@ async def main_async(shop_list_hint: list[dict] | None, merge: bool = False):
                 log.error("店舗URLを1件も収集できませんでした。処理を中断します。")
                 await browser.close()
                 return []
+            # 一覧に出なかったが既存データにある店舗も、店舗ページを直接確認する。
+            # 一覧が一時的に空になったエリアの店舗が丸ごと消えるのを防ぐ（2026-12-20 に19店が消えた）。
+            # 店舗ページが正常に読めればそのまま残し、読めなければ閉店などとみなして外す。
+            listed = {x["shop_id"] for x in shop_list}
+            extra = [sid for sid in _existing_ok_ids() if sid not in listed]
+            if extra:
+                log.warning(
+                    f"一覧に出なかった既存店舗 {len(extra)} 件の店舗ページを直接確認します: {' '.join(extra)}"
+                    f"（一覧を取り切れなかったエリア: {INCOMPLETE_AREAS or 'なし'}）"
+                )
+                shop_list = shop_list + [
+                    {"shop_id": sid, "url": SHOP_URL_TEMPLATE.format(shop_id=sid), "unlisted": True}
+                    for sid in extra
+                ]
         else:
             shop_list = shop_list_hint
             log.info(f"=== フェーズ1: スキップ（{len(shop_list)} 店舗を直接指定） ===")
@@ -606,7 +663,15 @@ async def main_async(shop_list_hint: list[dict] | None, merge: bool = False):
             sid = shop["shop_id"]
             log.info(f"[{i}/{len(shop_list)}] 店舗ID: {sid}")
 
-            record = await scrape_shop_pw(page, sid)
+            record = await scrape_shop_pw(page, sid, save_html_dir=save_html_dir)
+            if shop.get("unlisted") and record["status"] != "OK":
+                # 一覧にも無く、店舗ページも読めない → 閉店などとみなして新しいデータから外す
+                log.warning(f"[{sid}] 一覧に無く店舗ページも読めないため、データから外します（{record['status']}）")
+                dropped_unlisted.append(sid)
+                error_count += 1
+                if i < len(shop_list):
+                    await asyncio.sleep(SLEEP_SEC)
+                continue
             all_data.append(record)
 
             if record["status"] == "OK":
@@ -634,6 +699,10 @@ async def main_async(shop_list_hint: list[dict] | None, merge: bool = False):
             log.error(f"❌ {problem}。既存データの置き換えを中止しました（取得できた分のみ既存データへマージ）。")
             raise SystemExit(1)
 
+    if INCOMPLETE_AREAS:
+        log.warning(f"一覧を取り切れなかったエリア: {INCOMPLETE_AREAS}（その地域の新店は次回以降に入ります）")
+    if dropped_unlisted:
+        log.warning(f"一覧に無く店舗ページも読めなかったため外した店舗: {dropped_unlisted}")
     saved_total = _save(all_data, merge=merge)
     log.info(
         f"\n{'='*55}\n"
@@ -644,6 +713,18 @@ async def main_async(shop_list_hint: list[dict] | None, merge: bool = False):
         f"{'='*55}"
     )
     return all_data
+
+
+def _existing_ok_ids() -> list[str]:
+    """既存データで status=OK の店舗ID（ファイルが無ければ空）。"""
+    if not OUTPUT_FILE.exists():
+        return []
+    try:
+        with open(OUTPUT_FILE, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+    except Exception:
+        return []
+    return sorted(str(s.get("shop_id")) for s in existing if s.get("status") == "OK" and s.get("shop_id"))
 
 
 def _dataset_counts() -> tuple[int, int]:
@@ -695,7 +776,18 @@ def _save(data: list[dict], merge: bool = False) -> int:
             by_id[rec.get("shop_id")] = rec   # 今回取得分で上書き／追加
         out = sorted(by_id.values(), key=lambda x: str(x.get("shop_id")))
     else:
-        out = data
+        # 全置換でも、今回取れなかった店舗（OK 以外）が前回 OK なら前回のデータを残す
+        old_ok: dict[str, dict] = {}
+        if OUTPUT_FILE.exists():
+            try:
+                with open(OUTPUT_FILE, "r", encoding="utf-8") as f:
+                    old_ok = {s.get("shop_id"): s for s in json.load(f) if s.get("status") == "OK"}
+            except Exception:
+                old_ok = {}
+        out = [
+            old_ok[rec.get("shop_id")] if rec.get("status") != "OK" and rec.get("shop_id") in old_ok else rec
+            for rec in data
+        ]
 
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
@@ -716,6 +808,10 @@ def main():
         "--no-merge", action="store_true",
         help="--shop-ids 指定時でもマージせず全置換する（通常は使わない。"
              "既存データを消すため注意）。"
+    )
+    parser.add_argument(
+        "--save-html", metavar="DIR",
+        help="取得した店舗ページの HTML を DIR に保存する（パーサ修正の調査用。リポジトリには入れない）。"
     )
     parser.add_argument(
         "--dry-run", action="store_true",
@@ -760,7 +856,8 @@ def main():
     # --shop-ids 指定時は既存JSONへマージ（全件スクレイプ時は全置換）
     merge = bool(args.shop_ids) and not args.no_merge
     try:
-        asyncio.run(main_async(shop_list_hint, merge=merge))
+        asyncio.run(main_async(shop_list_hint, merge=merge,
+                               save_html_dir=Path(args.save_html) if args.save_html else None))
     except RateLimitExceeded as e:
         # 途中まで取れた分は10件ごとの中間保存で既存データへマージ済み。全体の置き換えはしない
         log.error(f"❌ サイトのレート制限が解除されないため中止しました: {e}")

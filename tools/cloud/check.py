@@ -36,6 +36,27 @@ else:
     ok = False
     print(f"1. パーサの見本テスト: NG 期待 {want} / 結果 {got}")
 
+# 1b. エリア一覧の読み取り（新店舗欄の /shop/ リンクを数えず、件数表示を読む）
+AREA = """
+<header><a href="https://jankara.ne.jp/shop/">店舗検索</a></header>
+<p><strong>2</strong>件見つかりました！</p>
+<ul><li><h3><a href="/shop/231/">石山駅直結店</a></h3><a href="/shop/231/#price">料金を 確認する</a></li>
+<li><h3><a href="/shop/171/">草津駅東口店</a></h3><a href="/shop/171/#price">料金を 確認する</a></li></ul>
+<dl><dd><a href="/shop/211/">大街道店</a></dd><dd><a href="/open/282/">星ヶ丘駅前店</a></dd></dl>
+"""
+EMPTY = """
+<header><a href="https://jankara.ne.jp/shop/">店舗検索</a></header><ul></ul>
+<img alt="ご希望の条件に該当する店舗が見つかりませんでした">
+<dl><dd><a href="/shop/211/">大街道店</a></dd><dd><a href="/shop/109/">道頓堀店</a></dd></dl>
+"""
+a1 = scraper.parse_area_html(AREA)
+a2 = scraper.parse_area_html(EMPTY)
+if a1 == (["231", "171"], 2, False) and a2 == ([], None, True):
+    print("1b. エリア一覧の見本テスト: OK")
+else:
+    ok = False
+    print(f"1b. エリア一覧の見本テスト: NG {a1} / {a2}")
+
 # 2. UI の構文
 node = shutil.which("node")
 if node:

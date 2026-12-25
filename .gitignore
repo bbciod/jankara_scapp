@@ -19,3 +19,6 @@ debug_*.png
 Thumbs.db
 .idea/
 .vscode/
+
+# パーサ調査用に保存した HTML（--save-html）
+debug_html/

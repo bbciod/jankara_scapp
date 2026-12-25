@@ -10,6 +10,11 @@ on:
         description: "特定店舗IDのみ取得（スペース区切り、空欄=全店舗）"
         required: false
         default: ""
+      save_html:
+        description: "取得した店舗ページの HTML を Artifacts に保存する（パーサ修正の調査用）"
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   scrape:
@@ -44,16 +49,28 @@ jobs:
         # シェルインジェクションが起きる。環境変数で渡し、数字とスペースだけを許可する。
         env:
           SHOP_IDS: ${{ github.event.inputs.shop_ids }}
+          SAVE_HTML: ${{ github.event.inputs.save_html }}
         run: |
+          EXTRA=""
+          if [ "$SAVE_HTML" = "true" ]; then EXTRA="--save-html debug_html"; fi
           if [ -n "$SHOP_IDS" ]; then
             if ! printf '%s' "$SHOP_IDS" | grep -Eq '^ *[0-9]{3,}( +[0-9]{3,})* *$'; then
               echo "::error::shop_ids は3桁以上の店舗IDをスペース区切りで指定してください"
               exit 1
             fi
-            python scraper.py --shop-ids $SHOP_IDS
+            python scraper.py --shop-ids $SHOP_IDS $EXTRA
           else
-            python scraper.py
+            python scraper.py $EXTRA
           fi
+
+      - name: Upload page HTML (debug)
+        if: ${{ always() && github.event.inputs.save_html == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-html
+          path: debug_html/
+          retention-days: 7
+          if-no-files-found: warn
 
       - name: Commit & push updated data
         run: |
