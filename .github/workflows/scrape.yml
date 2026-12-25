@@ -10,6 +10,11 @@ on:
         description: "特定店舗IDのみ取得（スペース区切り、空欄=全店舗）"
         required: false
         default: ""
+      dry_run:
+        description: "店舗URLの収集だけ行う（料金は取らず、データも変えない。一覧の取りこぼしの確認用）"
+        type: boolean
+        required: false
+        default: false
       save_html:
         description: "取得した店舗ページの HTML を Artifacts に保存する（パーサ修正の調査用）"
         type: boolean
@@ -50,7 +55,9 @@ jobs:
         env:
           SHOP_IDS: ${{ github.event.inputs.shop_ids }}
           SAVE_HTML: ${{ github.event.inputs.save_html }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: |
+          if [ "$DRY_RUN" = "true" ]; then python scraper.py --dry-run > /dev/null; exit 0; fi
           EXTRA=""
           if [ "$SAVE_HTML" = "true" ]; then EXTRA="--save-html debug_html"; fi
           if [ -n "$SHOP_IDS" ]; then

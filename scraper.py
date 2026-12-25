@@ -182,21 +182,26 @@ async def goto_polite(page: Page, url: str):
 # ──────────────────────────────────────────────────────────
 # エリア一覧ページの読み取り（ネットワークを使わない部分。tools/cloud/check.py で見本テストする）
 # ──────────────────────────────────────────────────────────
-RESULT_LINK_RE = re.compile(r"/shop/(\d{3,})/#price$")
+SHOP_LINK_RE   = re.compile(r"/shop/(\d{3,})/")
 COUNT_RE       = re.compile(r"(\d+)\s*件見つかりました")
 NOT_FOUND_TEXT = "見つかりませんでした"
+NEWS_HEADING   = "新店舗・リニューアル店舗"
 
 
 def parse_area_html(html: str) -> tuple[list[str], int | None, bool]:
     """
     エリア一覧の HTML から (一覧の店舗ID, 画面の件数表示「N件見つかりました」, 「見つかりませんでした」表示の有無) を返す。
-    店舗IDは各店の「料金を確認する」リンク（/shop/277/#price）からだけ取る。
-    ページ共通の「新店舗・リニューアル店舗」欄（/shop/211/）やメニューの /shop/ は数えない。
+    ページ共通の「新店舗・リニューアル店舗」欄（/shop/211/ など。どのエリアにも出る）は取り除いてから数える。
+    （「料金を確認する」リンク /shop/ID/#price だけを数える方式は、2026-12-25 のフル実行で大阪などの
+      大きいエリアの一部の店を拾えなかったため、店名の見出しなど /shop/ID/ のリンク全体を数える。）
     """
     soup = BeautifulSoup(html, "lxml")
+    for h in soup.find_all(["h2", "h3"]):
+        if NEWS_HEADING in h.get_text():
+            (h.parent or h).decompose()
     ids: list[str] = []
     for a_tag in soup.find_all("a", href=True):
-        m = RESULT_LINK_RE.search(a_tag["href"])
+        m = SHOP_LINK_RE.search(a_tag["href"])
         if m and m.group(1) not in ids:
             ids.append(m.group(1))
     m = COUNT_RE.search(soup.get_text(" ", strip=True))
@@ -226,10 +231,10 @@ async def collect_all_shop_urls(page: Page) -> list[dict]:
     LIST_SLEEP_SEC    = 6.0      # エリア間ウェイト（秒）。レート制限対策で 2.5→6 秒
     LIST_MAX_ATTEMPTS = 4        # 0件・件数不一致のエリアの試行回数（取りこぼし防止）
     RETRY_SLEEP_SEC   = [10, 30, 60]   # リトライ間ウェイト（秒）。一覧のデータ取得が制限で空になることがあるため長めに
-    # 一覧の各店舗の「料金を確認する」リンク（/shop/277/#price）だけを数える。
-    # ページ共通の「新店舗・リニューアル店舗」欄（/shop/211/ など）やメニューの /shop/ では
-    # 待ちが終わらないようにする（2026-12-20 に滋賀・兵庫の神戸市以外・大分が空のまま0件扱いになった原因）。
-    RESULT_LINK_SEL   = "a[href$='/#price']"
+    # 一覧の件数表示（「N件見つかりました」）か「見つかりませんでした」が出るまで待つ。
+    # ページ共通の「新店舗・リニューアル店舗」欄（/shop/211/ など）のリンクでは待ちが終わらないようにする
+    # （2026-12-20 に滋賀・兵庫の神戸市以外・大分が空のまま0件扱いになった原因）。
+    RESULT_READY_SEL  = "text=/件見つかりました|見つかりませんでした/"
 
     async def fetch_area(url: str) -> tuple[list[str], int | None, bool]:
         """1エリアのページを描画し、(一覧の店舗ID, 画面の件数表示, 「見つかりませんでした」表示の有無) を返す。"""
@@ -239,7 +244,7 @@ async def collect_all_shop_urls(page: Page) -> list[dict]:
         except PWTimeout:
             pass
         try:
-            await page.wait_for_selector(RESULT_LINK_SEL, timeout=LIST_TIMEOUT)
+            await page.wait_for_selector(RESULT_READY_SEL, timeout=LIST_TIMEOUT)
         except PWTimeout:
             pass
         await asyncio.sleep(1.0)
