@@ -63,6 +63,10 @@ jobs:
             python scraper.py $EXTRA
           fi
 
+      - name: Outline page HTML (debug)
+        if: ${{ always() && github.event.inputs.save_html == 'true' }}
+        run: python tools/html_outline.py debug_html/*.html || true
+
       - name: Upload page HTML (debug)
         if: ${{ always() && github.event.inputs.save_html == 'true' }}
         uses: actions/upload-artifact@v7
